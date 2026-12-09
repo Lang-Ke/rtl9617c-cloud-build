@@ -98,17 +98,21 @@ done
 	cat "$SCRIPT_DIR/rust-prebuilt.mk"
 } > "$RUST_FEED/ci-prebuilt.mk"
 
-# HostBuild 锚点不存在时（feed 结构不同）只告警，回落源码编译，不中断构建
-if grep -q '^\$(eval \$(call HostBuild))\$' "$RUST_MAKEFILE"; then
-	# shellcheck disable=SC2016 # 匹配字面 Make 表达式
-	sed -i '/^include \.\/ci-prebuilt\.mk$/d; /^\$(eval \$(call HostBuild))\$/i include ./ci-prebuilt.mk' "$RUST_MAKEFILE"
+# HostBuild 锚点不存在时（feed 结构不同）只告警，回落源码编译，不中断构建。
+# 注意：这里必须用固定字符串匹配（-F）。BRE 里 `\$` 并不能可靠匹配字面 `$`，
+# 曾因此误判「缺少锚点」，导致 full 档位白跑一次源码 bootstrap。
+HOSTBUILD_ANCHOR='$(eval $(call HostBuild))'
+if grep -Fqx "$HOSTBUILD_ANCHOR" "$RUST_MAKEFILE"; then
+	# 先删旧注入（重跑幂等），再在锚点行前插入 include
+	sed -i '/^include \.\/ci-prebuilt\.mk$/d' "$RUST_MAKEFILE"
+	sed -i "/^$(printf '%s' "$HOSTBUILD_ANCHOR" | sed 's/[\/&]/\\&/g')$/i include ./ci-prebuilt.mk" "$RUST_MAKEFILE"
 	if grep -Fxq 'include ./ci-prebuilt.mk' "$RUST_MAKEFILE"; then
 		report "已注入预编译 Rust 工具链"
 	else
 		report "警告：注入失败，回落源码构建 Rust"
 	fi
 else
-	report "警告：rust feed 没有 '\$(eval \$(call HostBuild))' 锚点，回落源码构建"
+	report "警告：rust feed 没有 '$HOSTBUILD_ANCHOR' 锚点，回落源码构建"
 fi
 
 "$RUST_ROOT/bin/rustc" --version 2>&1 | tee -a "$REPORT"
