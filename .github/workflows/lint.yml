@@ -1,0 +1,62 @@
+name: Lint
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: 配置与脚本校验
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装校验工具
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck python3-yaml jq
+
+      - name: Shell 语法检查
+        run: |
+          set -euo pipefail
+          for f in scripts/*.sh; do
+            bash -n "$f"
+            echo "OK  $f"
+          done
+
+      - name: ShellCheck（仅 error 级别阻断）
+        run: shellcheck -S error scripts/*.sh
+
+      - name: 配置片段语法与结构
+        run: python3 scripts/lint-config.py
+
+      - name: 工作流 YAML 语法
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          import sys
+          import yaml
+
+          ok = True
+          for path in sorted(pathlib.Path(".github/workflows").glob("*.yml")):
+              try:
+                  yaml.safe_load(path.read_text(encoding="utf-8"))
+                  print(f"OK  {path}")
+              except Exception as exc:  # noqa: BLE001
+                  ok = False
+                  print(f"FAIL {path}: {exc}", file=sys.stderr)
+          sys.exit(0 if ok else 1)
+          PY
+
+      - name: 设备片段与主树一致
+        run: bash scripts/check-devices.sh
+
+      - name: 配置引用的 feed 包名有效
+        run: bash scripts/check-packages.sh

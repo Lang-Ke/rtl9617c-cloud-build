@@ -1,0 +1,286 @@
+name: Firmware Cloud Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: "目标设备（all = 全部设备）"
+        type: choice
+        default: all
+        options:
+          - all
+          - youhua_pt1500_h10_2p5g
+          - youhua_pt1500_h01_2p5g
+          - youhua_pt1570_h10_cu_2p5g
+          - youhua_pt1570_r10_4ge
+          - tianyi_tyfza1_2p5g
+          - tianyi_tyfza1_4ge
+          - tianyi_tyfza1_2p5g_asic
+          - tianyi_tyfza1_4ge_asic
+      profile:
+        description: "配置档位（full 会构建 rust/host，耗时显著增加）"
+        type: choice
+        default: standard
+        options:
+          - minimal
+          - standard
+          - full
+      src_branch:
+        description: "主树分支"
+        type: string
+        default: master
+      src_commit:
+        description: "主树 commit（40 位 sha，留空 = 分支最新）"
+        type: string
+        default: ""
+      feed_ref:
+        description: "rtl9617c feed 分支或 40 位 sha（留空 = 沿用主树 feeds.conf.default）"
+        type: string
+        default: ""
+      apply_luci_patches:
+        description: "应用 feed 自带的 LuCI 系统总览补丁"
+        type: boolean
+        default: false
+      collect_packages:
+        description: "额外收集 ipk 仓库（体积较大）"
+        type: boolean
+        default: false
+
+  # 允许主树 / feed 仓库通过 repository_dispatch 触发联动构建
+  repository_dispatch:
+    types: [firmware-build]
+
+  # 每周一 03:00 (UTC+8) 例行构建全部设备
+  schedule:
+    - cron: "0 19 * * 0"
+
+  workflow_call:
+    inputs:
+      device:
+        type: string
+        default: all
+      profile:
+        type: string
+        default: standard
+      src_branch:
+        type: string
+        default: master
+      src_commit:
+        type: string
+        default: ""
+      feed_ref:
+        type: string
+        default: ""
+      apply_luci_patches:
+        type: boolean
+        default: false
+      collect_packages:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-build-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: 解析构建参数
+    runs-on: ubuntu-24.04
+    outputs:
+      devices: ${{ steps.resolve.outputs.devices }}
+      profile: ${{ steps.resolve.outputs.profile }}
+      src_branch: ${{ steps.resolve.outputs.src_branch }}
+      src_commit: ${{ steps.resolve.outputs.src_commit }}
+      feed_ref: ${{ steps.resolve.outputs.feed_ref }}
+      apply_luci_patches: ${{ steps.resolve.outputs.apply_luci_patches }}
+      collect_packages: ${{ steps.resolve.outputs.collect_packages }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # 统一在这里解析参数：workflow_dispatch / workflow_call 用 inputs，
+      # repository_dispatch 用 client_payload，schedule 走默认值。
+      - id: resolve
+        env:
+          IN_DEVICE: ${{ inputs.device }}
+          IN_PROFILE: ${{ inputs.profile }}
+          IN_SRC_BRANCH: ${{ inputs.src_branch }}
+          IN_SRC_COMMIT: ${{ inputs.src_commit }}
+          IN_FEED_REF: ${{ inputs.feed_ref }}
+          IN_LUCI_PATCHES: ${{ inputs.apply_luci_patches }}
+          IN_COLLECT_PACKAGES: ${{ inputs.collect_packages }}
+          CP_DEVICE: ${{ github.event.client_payload.device }}
+          CP_PROFILE: ${{ github.event.client_payload.profile }}
+          CP_SRC_BRANCH: ${{ github.event.client_payload.src_branch }}
+          CP_SRC_COMMIT: ${{ github.event.client_payload.src_commit }}
+          CP_FEED_REF: ${{ github.event.client_payload.feed_ref }}
+          CP_LUCI_PATCHES: ${{ github.event.client_payload.apply_luci_patches }}
+          CP_COLLECT_PACKAGES: ${{ github.event.client_payload.collect_packages }}
+        run: |
+          set -euo pipefail
+
+          pick() { # pick <inputs值> <client_payload值> <默认值>
+            if [ -n "$1" ]; then printf '%s' "$1"
+            elif [ -n "$2" ]; then printf '%s' "$2"
+            else printf '%s' "$3"; fi
+          }
+
+          REQ_DEVICE="$(pick "$IN_DEVICE" "$CP_DEVICE" all)"
+          REQ_PROFILE="$(pick "$IN_PROFILE" "$CP_PROFILE" standard)"
+          SRC_BRANCH="$(pick "$IN_SRC_BRANCH" "$CP_SRC_BRANCH" master)"
+          SRC_COMMIT="$(pick "$IN_SRC_COMMIT" "$CP_SRC_COMMIT" "")"
+          FEED_REF="$(pick "$IN_FEED_REF" "$CP_FEED_REF" "")"
+          LUCI_PATCHES="$(pick "$IN_LUCI_PATCHES" "$CP_LUCI_PATCHES" false)"
+          COLLECT_PKGS="$(pick "$IN_COLLECT_PACKAGES" "$CP_COLLECT_PACKAGES" false)"
+
+          if [ -z "$REQ_DEVICE" ] || [ "$REQ_DEVICE" = "all" ]; then
+            mapfile -t raw < <(ls config/devices/*.config | xargs -n1 basename | sed 's/\.config$//')
+          else
+            IFS=',' read -r -a raw <<< "$REQ_DEVICE"
+          fi
+
+          devs=()
+          for d in "${raw[@]}"; do
+            d="$(printf '%s' "$d" | tr -d '[:space:]')"
+            [ -n "$d" ] || continue
+            [ -f "config/devices/$d.config" ] || { echo "::error::未知设备：$d"; exit 1; }
+            devs+=("$d")
+          done
+          [ "${#devs[@]}" -gt 0 ] || { echo "::error::没有匹配到任何设备"; exit 1; }
+
+          [ -f "config/profiles/$REQ_PROFILE.config" ] || { echo "::error::未知档位：$REQ_PROFILE"; exit 1; }
+
+          to_flag() { case "$1" in true|TRUE|True|1|yes|on) printf '1' ;; *) printf '0' ;; esac; }
+
+          {
+            echo "devices=$(printf '%s\n' "${devs[@]}" | jq -R -s -c 'split("\n")|map(select(length>0))')"
+            echo "profile=$REQ_PROFILE"
+            echo "src_branch=$SRC_BRANCH"
+            echo "src_commit=$SRC_COMMIT"
+            echo "feed_ref=$FEED_REF"
+            echo "apply_luci_patches=$(to_flag "$LUCI_PATCHES")"
+            echo "collect_packages=$(to_flag "$COLLECT_PKGS")"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### 构建参数"
+            echo ""
+            echo "- 档位：\`$REQ_PROFILE\`"
+            echo "- 主树：\`$SRC_BRANCH\`${SRC_COMMIT:+ @ \`$SRC_COMMIT\`}"
+            echo "- feed：${FEED_REF:-\`（沿用主树 feeds.conf.default）\`}"
+            echo "- LuCI 补丁：$(to_flag "$LUCI_PATCHES")　ipk 收集：$(to_flag "$COLLECT_PKGS")"
+            echo "- 设备（${#devs[@]}）："
+            printf '%s\n' "${devs[@]}" | sed 's/^/  - /'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: ${{ matrix.device }}
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ${{ fromJSON(needs.prepare.outputs.devices) }}
+    env:
+      DEVICE: ${{ matrix.device }}
+      PROFILE: ${{ needs.prepare.outputs.profile }}
+      SRC_BRANCH: ${{ needs.prepare.outputs.src_branch }}
+      SRC_COMMIT: ${{ needs.prepare.outputs.src_commit }}
+      FEED_REF: ${{ needs.prepare.outputs.feed_ref }}
+      APPLY_LUCI_PATCHES: ${{ needs.prepare.outputs.apply_luci_patches }}
+      COLLECT_PACKAGES: ${{ needs.prepare.outputs.collect_packages }}
+      CCACHE_MAXSIZE: 4G
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 释放 runner 磁盘空间
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost || true
+          sudo apt-get clean || true
+          df -h /
+
+      - name: 安装宿主依赖
+        run: bash scripts/host-deps.sh
+
+      - name: 准备源码树与 feeds
+        run: bash scripts/prepare-source.sh
+
+      - id: stamp
+        name: 生成缓存时间戳
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - name: 恢复源码包缓存 (dl)
+        uses: actions/cache@v4
+        with:
+          path: openwrt/dl
+          key: dl-${{ runner.os }}-${{ needs.prepare.outputs.profile }}-${{ hashFiles('config/**/*.config') }}
+          restore-keys: |
+            dl-${{ runner.os }}-${{ needs.prepare.outputs.profile }}-
+            dl-${{ runner.os }}-
+
+      - name: 恢复编译缓存 (ccache)
+        uses: actions/cache@v4
+        with:
+          path: openwrt/.ccache
+          key: ccache-${{ runner.os }}-${{ matrix.device }}-${{ steps.stamp.outputs.week }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ matrix.device }}-
+            ccache-${{ runner.os }}-
+
+      - name: 生成并校验配置
+        run: |
+          set -euo pipefail
+          bash scripts/make-config.sh
+          bash scripts/verify-config.sh
+
+      - name: 编译固件
+        run: |
+          set -euo pipefail
+          cd openwrt
+          mkdir -p ../artifacts
+          make download -j"$(nproc)" 2>&1 | tee -a ../artifacts/build.log || \
+            echo "::warning::make download 失败，将在编译期重试下载"
+          make -j"$(nproc)" 2>&1 | tee -a ../artifacts/build.log
+
+      - name: 收集产物
+        run: bash scripts/collect.sh
+
+      - name: 构建摘要
+        if: always()
+        run: |
+          set -euo pipefail
+          out="artifacts/firmware/${DEVICE}"
+          {
+            echo "### ${DEVICE}（${PROFILE}）"
+            echo ""
+            if [ -f "$out/sha256sums.txt" ]; then
+              echo "| 文件 | SHA256 |"
+              echo "| :--- | :--- |"
+              while read -r sum name; do
+                echo "| \`$name\` | \`${sum:0:16}…\` |"
+              done < "$out/sha256sums.txt"
+            else
+              echo "未生成固件产物，请查看构建日志。"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传固件产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.device }}
+          path: artifacts/firmware/${{ matrix.device }}/**
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: 上传失败日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.device }}
+          path: artifacts/**/*.log
+          if-no-files-found: warn
+          retention-days: 7

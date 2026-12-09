@@ -1,0 +1,83 @@
+name: Bump Submodules
+
+# 定期把 10 个子模块推进到各自跟踪分支的最新提交，并自动开 PR。
+# PR 合并前必须通过 Feed CI（scripts/run-ci-checks.sh）。
+#
+# 放置位置：crysister/rtl9617c-packages 仓库根目录
+
+on:
+  schedule:
+    # 每周一 02:00 (UTC+8)
+    - cron: "0 18 * * 0"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "只查看将要发生的变更，不提交"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: bump-submodules
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    name: 更新子模块指针
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: 执行更新
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            bash scripts/bump-submodules.sh --dry-run
+          else
+            bash scripts/bump-submodules.sh
+          fi
+
+      - name: 提交并创建 PR
+        if: ${{ inputs.dry_run != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git diff --cached --quiet; then
+            echo "全部子模块均已是最新，无需 PR"
+            exit 0
+          fi
+
+          branch="bump/submodules-$(date -u +%Y%m%d-%H%M%S)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -m "packages: bump submodules to latest tracked branches"
+          git push -u origin "$branch"
+
+          {
+            echo "自动更新全部子模块到各自跟踪分支的最新提交。"
+            echo ""
+            echo "### 指针变更"
+            echo ""
+            echo '```'
+            git show --stat --submodule=log HEAD | tail -n +2
+            echo '```'
+            echo ""
+            echo "合并前请确认："
+            echo ""
+            echo "- [ ] Feed CI（\`scripts/run-ci-checks.sh\`）通过"
+            echo "- [ ] 必要时在云编译仓库跑一次 \`standard\` 档位验证（见 rtl9617c-cloud-build）"
+            echo "- [ ] 破坏性变更已在对应子模块仓库发布说明中标注"
+          } > pr-body.md
+
+          gh pr create --base "${GITHUB_REF_NAME}" --head "$branch" \
+            --title "packages: bump submodules ($(date -u +%Y-%m-%d))" \
+            --body-file pr-body.md

@@ -1,0 +1,81 @@
+name: Release Firmware
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: 构建全部设备
+    uses: ./.github/workflows/build.yml
+    with:
+      device: all
+      profile: standard
+      src_branch: master
+      apply_luci_patches: false
+      collect_packages: false
+    permissions:
+      contents: read
+
+  publish:
+    name: 发布 GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: 下载全部固件产物
+        uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          merge-multiple: true
+          path: dist
+
+      - name: 生成发布说明
+        run: |
+          set -euo pipefail
+          {
+            echo "## 固件发布 ${GITHUB_REF_NAME}"
+            echo ""
+            echo "构建来源："
+            echo ""
+            echo "- 主树：crysister/rtl9617c-immortalwrt（master）"
+            echo "- 软件包源：crysister/rtl9617c-packages"
+            echo "- 配置档位：standard"
+            echo ""
+            echo "### 产物清单"
+            echo ""
+            echo "| 设备 | 文件 | SHA256 |"
+            echo "| :--- | :--- | :--- |"
+            for d in dist/*/; do
+              device="$(basename "$d")"
+              [ -f "$d/sha256sums.txt" ] || continue
+              while read -r sum name; do
+                echo "| \`$device\` | \`$name\` | \`$sum\` |"
+              done < "$d/sha256sums.txt"
+            done
+            echo ""
+            echo "> 每个设备目录内含 \`diffconfig\`（最终配置）、\`source-manifest.json\`（主树/feed/子模块 commit）与 \`manifest.json\`。"
+          } > notes.md
+          cat notes.md
+
+      - name: 创建或更新 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find dist -type f | sort)
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::没有可发布的产物"; exit 1; }
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$GITHUB_REF_NAME" --notes-file notes.md --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" "${files[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$GITHUB_REF_NAME" \
+              --notes-file notes.md
+          fi
