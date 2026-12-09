@@ -18,11 +18,12 @@ on:
           - tianyi_tyfza1_2p5g_asic
           - tianyi_tyfza1_4ge_asic
       profile:
-        description: "配置档位（full 会构建 rust/host，耗时显著增加）"
+        description: >-
+          配置档位（standard = 日常出包：LuCI 简体中文界面 + PON/PE/QoS 面板 + 运维工具；
+          full = 在 standard 基础上追加 FTTR 全光组网与 FXS 语音，需构建 rust/host，耗时显著增加）
         type: choice
         default: standard
         options:
-          - minimal
           - standard
           - full
       src_branch:
@@ -60,6 +61,7 @@ on:
         type: string
         default: all
       profile:
+        description: "配置档位：standard（日常出包）或 full（追加 FTTR 与 FXS 语音）"
         type: string
         default: standard
       src_branch:
@@ -150,7 +152,11 @@ jobs:
           done
           [ "${#devs[@]}" -gt 0 ] || { echo "::error::没有匹配到任何设备"; exit 1; }
 
-          [ -f "config/profiles/$REQ_PROFILE.config" ] || { echo "::error::未知档位：$REQ_PROFILE"; exit 1; }
+          if [ ! -f "config/profiles/$REQ_PROFILE.config" ]; then
+            avail="$(ls config/profiles/*.config 2>/dev/null | xargs -n1 basename | sed 's/\.config$//' | tr '\n' ' ')"
+            echo "::error::未知档位：$REQ_PROFILE（可用：${avail:-无}）"
+            exit 1
+          fi
 
           to_flag() { case "$1" in true|TRUE|True|1|yes|on) printf '1' ;; *) printf '0' ;; esac; }
 
@@ -167,7 +173,11 @@ jobs:
           {
             echo "### 构建参数"
             echo ""
-            echo "- 档位：\`$REQ_PROFILE\`"
+            case "$REQ_PROFILE" in
+              standard) echo "- 档位：\`standard\` —— 日常出包：LuCI 简体中文界面 + PON / PE / QoS v2 面板 + 运维工具（不含 FTTR）" ;;
+              full)     echo "- 档位：\`full\` —— 在 standard 基础上追加 FTTR 全光组网与 FXS 语音，需构建 rust/host，耗时显著增加" ;;
+              *)        echo "- 档位：\`$REQ_PROFILE\`" ;;
+            esac
             echo "- 主树：\`$SRC_BRANCH\`${SRC_COMMIT:+ @ \`$SRC_COMMIT\`}"
             echo "- feed：${FEED_REF:-\`（沿用主树 feeds.conf.default）\`}"
             echo "- LuCI 补丁：$(to_flag "$LUCI_PATCHES")　ipk 收集：$(to_flag "$COLLECT_PKGS")"

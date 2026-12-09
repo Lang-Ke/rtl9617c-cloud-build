@@ -8,7 +8,9 @@
 #
 # 环境变量（均可选，除 DEVICE）：
 #   DEVICE              设备 id（config/devices/<device>.config）
-#   PROFILE             minimal | standard | full（默认 standard）
+#   PROFILE             standard | full（默认 standard）
+#                       standard = 日常出包（LuCI 简体中文 + PON/PE/QoS 面板）
+#                       full     = 追加 FTTR 与 FXS 语音（需 rust/host，耗时显著增加）
 #   EXTRA_CONFIG        附加配置片段路径
 #   SRC_REPO/SRC_BRANCH/SRC_COMMIT   主树来源（默认 master）
 #   FEED_REPO/FEED_REF                rtl9617c feed 来源（默认沿用主树配置）

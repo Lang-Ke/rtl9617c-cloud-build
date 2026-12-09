@@ -1,9 +1,39 @@
 name: Release Firmware
 
+# 固件发布到 GitHub Releases。
+#
+# 两种触发方式：
+#   1. 推送 v* 标签（如 git push origin v1.0.0）
+#   2. 手动触发（Actions → Release Firmware → Run workflow），填入标签名即可；
+#      标签不存在时会自动在当前提交上创建，无需先在本地打标签推送。
+#
+# 流程：调用 build.yml 构建 → 下载全部固件产物 → 生成发布说明 → 创建 / 更新 Release。
+
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "发布标签（如 v1.0.0）。不存在时自动在当前提交上创建"
+        type: string
+        required: true
+      profile:
+        description: "配置档位：standard = 日常出包；full = 追加 FTTR 与 FXS 语音（耗时显著增加）"
+        type: choice
+        default: standard
+        options:
+          - standard
+          - full
+      device:
+        description: "目标设备（all = 全部 8 款，也可填单个设备 id）"
+        type: string
+        default: all
+      prerelease:
+        description: "标记为预发布（Prerelease）"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,8 +43,8 @@ jobs:
     name: 构建全部设备
     uses: ./.github/workflows/build.yml
     with:
-      device: all
-      profile: standard
+      device: ${{ inputs.device || 'all' }}
+      profile: ${{ inputs.profile || 'standard' }}
       src_branch: master
       apply_luci_patches: false
       collect_packages: false
@@ -27,6 +57,11 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      PROFILE: ${{ inputs.profile || 'standard' }}
+      PRERELEASE: ${{ inputs.prerelease || false }}
     steps:
       - name: 下载全部固件产物
         uses: actions/download-artifact@v4
@@ -39,13 +74,24 @@ jobs:
         run: |
           set -euo pipefail
           {
-            echo "## 固件发布 ${GITHUB_REF_NAME}"
+            echo "## 固件发布 ${TAG}"
             echo ""
-            echo "构建来源："
+            echo "### 构建来源"
             echo ""
-            echo "- 主树：crysister/rtl9617c-immortalwrt（master）"
-            echo "- 软件包源：crysister/rtl9617c-packages"
-            echo "- 配置档位：standard"
+            echo "- 主树：[crysister/rtl9617c-immortalwrt](https://github.com/crysister/rtl9617c-immortalwrt)（master）"
+            echo "- 软件包源：[crysister/rtl9617c-packages](https://github.com/crysister/rtl9617c-packages)"
+            if [ "$PROFILE" = "full" ]; then
+              echo "- 配置档位：\`full\` —— 在 standard 基础上追加 FTTR 全光组网与 FXS 语音"
+            else
+              echo "- 配置档位：\`standard\` —— LuCI 简体中文界面 + PON / PE / QoS v2 面板 + 运维工具"
+            fi
+            echo ""
+            echo "### 刷机说明"
+            echo ""
+            echo "| 文件 | 用途 |"
+            echo "| :--- | :--- |"
+            echo "| \`*-squashfs-sysupgrade.itb\` | 常规升级（Web 界面 / \`sysupgrade\`） |"
+            echo "| \`*-initramfs-recovery.itb\` | 恢复镜像（TFTP 刷机 / 救砖） |"
             echo ""
             echo "### 产物清单"
             echo ""
@@ -59,7 +105,9 @@ jobs:
               done < "$d/sha256sums.txt"
             done
             echo ""
-            echo "> 每个设备目录内含 \`diffconfig\`（最终配置）、\`source-manifest.json\`（主树/feed/子模块 commit）与 \`manifest.json\`。"
+            echo "> 每个设备目录内含 \`diffconfig\`（最终生效配置）、\`source-manifest.json\`（主树 / feed / 10 个子模块的 commit）与 \`manifest.json\`。"
+            echo ">"
+            echo "> 校验方法：进入设备目录执行 \`sha256sum -c sha256sums.txt\`。"
           } > notes.md
           cat notes.md
 
@@ -70,12 +118,32 @@ jobs:
           set -euo pipefail
           mapfile -t files < <(find dist -type f | sort)
           [ "${#files[@]}" -gt 0 ] || { echo "::error::没有可发布的产物"; exit 1; }
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
-            gh release edit "$GITHUB_REF_NAME" --notes-file notes.md --repo "$GITHUB_REPOSITORY"
+
+          # 布尔输入在 env 里是字符串，不能直接用 ${VAR:+...}，否则 "false" 也会被当成真
+          case "$PRERELEASE" in
+            true|TRUE|True|1|yes|on) pre_flag="--prerelease" ;;
+            *)                       pre_flag="" ;;
+          esac
+
+          # 标签不存在时，gh release create 会在 --target 指定的提交上自动创建
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+            # shellcheck disable=SC2086
+            gh release edit "$TAG" --notes-file notes.md $pre_flag --repo "$GITHUB_REPOSITORY"
+            echo "已更新 Release：$TAG"
           else
-            gh release create "$GITHUB_REF_NAME" "${files[@]}" \
+            # shellcheck disable=SC2086
+            gh release create "$TAG" "${files[@]}" \
               --repo "$GITHUB_REPOSITORY" \
-              --title "$GITHUB_REF_NAME" \
-              --notes-file notes.md
+              --target "$GITHUB_SHA" \
+              --title "$TAG" \
+              --notes-file notes.md \
+              $pre_flag
+            echo "已创建 Release：$TAG"
           fi
+          echo "### 发布完成" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 标签：\`$TAG\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 档位：\`$PROFILE\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 文件数：${#files[@]}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 地址：https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" >> "$GITHUB_STEP_SUMMARY"

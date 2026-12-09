@@ -20,13 +20,13 @@ GitHub Actions 只是把它拆成可见的步骤并加上缓存。
 
 1. Fork 本仓库到自己的账号（或直接在本仓库触发）。
 2. 进入 **Actions → Firmware Cloud Build → Run workflow**。
-3. 选择设备（`all` = 全部 8 款）、档位（`minimal` / `standard` / `full`），点击运行。
+3. 选择设备（`all` = 全部 8 款）、档位（`standard` / `full`），点击运行。
 4. 构建完成后，在本次运行页面的 **Artifacts** 下载 `firmware-<设备>`。
 
 | 参数 | 默认 | 说明 |
 | :--- | :--- | :--- |
 | `device` | `all` | 设备 id，见 `config/devices/`；可填 `all` |
-| `profile` | `standard` | `minimal` 无 LuCI；`standard` 带 LuCI 与硬件能力面板；`full` 追加 FTTR 与 FXS 语音 |
+| `profile` | `standard` | `standard` 日常出包：LuCI 简体中文界面 + PON / PE / QoS v2 面板 + 运维工具；`full` 在其基础上追加 FTTR 全光组网与 FXS 语音（需构建 `rust/host`，耗时显著增加） |
 | `src_branch` | `master` | 主树分支 |
 | `src_commit` | 空 | 固定主树 commit（40 位 sha） |
 | `feed_ref` | 空 | 覆盖 rtl9617c feed 的分支或 sha；留空则沿用主树 `feeds.conf.default` |
@@ -38,7 +38,9 @@ GitHub Actions 只是把它拆成可见的步骤并加上缓存。
 - **定时**：每周一 03:00（UTC+8）自动构建全部设备。
 - **跨仓库联动**：主树 / feed 仓库可用 `repository_dispatch`（事件类型 `firmware-build`）触发，
   `client_payload` 支持与上表同名的字段。
-- **发布**：推送 `v*` 标签触发 `Release Firmware`，构建全部设备并创建 GitHub Release。
+- **发布到 Releases**：进入 **Actions → Release Firmware → Run workflow**，填入标签名（如 `v1.0.0`）
+  即可构建并发布；标签不存在时会自动在当前提交上创建。也可以直接推送 `v*` 标签触发。
+  产物会带上校验和、刷机说明与源码 commit 清单。
 
 ### 2. 本地复现（Docker，推荐）
 
@@ -81,7 +83,7 @@ DEVICE=tianyi_tyfza1_4ge PROFILE=full bash scripts/build.sh
 ```
 config/
   target.config              目标基线（所有档位与设备共用）
-  profiles/                  档位：minimal / standard / full（支持 .inherit 继承）
+  profiles/                  档位：standard / full（full 通过 .inherit 继承 standard）
   devices/                   8 个设备片段（设备选择符号 + 机型专属包）
 scripts/
   build.sh                   编排入口（本地与 CI 共用）

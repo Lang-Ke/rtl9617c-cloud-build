@@ -10,7 +10,8 @@
 #
 # 环境变量：
 #   DEVICE        设备 id（config/devices/<DEVICE>.config）
-#   PROFILE       配置档位：minimal | standard | full（默认 standard）
+#   PROFILE       配置档位：standard | full（默认 standard）
+#                 standard = 日常出包；full = 追加 FTTR 与 FXS 语音（继承 standard）
 #   EXTRA_CONFIG  可选：附加配置片段路径
 #   WORKDIR       源码树目录（默认 ./openwrt）
 #   ARTIFACT_DIR  产物目录（默认 ./artifacts）
