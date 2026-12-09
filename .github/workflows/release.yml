@@ -63,60 +63,30 @@ jobs:
       PROFILE: ${{ inputs.profile || 'standard' }}
       PRERELEASE: ${{ inputs.prerelease || false }}
     steps:
+      - name: 检出仓库（需要 scripts/prepare-release.py）
+        uses: actions/checkout@v4
+
       - name: 下载全部固件产物
         uses: actions/download-artifact@v4
         with:
           pattern: firmware-*
-          merge-multiple: true
+          # 不能用 merge-multiple：各设备目录内有同名文件（sha256sums.txt 等），
+          # 合并会互相覆盖，只剩最后一份。保留目录结构交给 prepare-release.py 处理。
           path: dist
 
-      - name: 生成发布说明
+      - name: 整理产物并生成发布说明
         run: |
           set -euo pipefail
-          {
-            echo "## 固件发布 ${TAG}"
-            echo ""
-            echo "### 构建来源"
-            echo ""
-            echo "- 主树：[crysister/rtl9617c-immortalwrt](https://github.com/crysister/rtl9617c-immortalwrt)（master）"
-            echo "- 软件包源：[crysister/rtl9617c-packages](https://github.com/crysister/rtl9617c-packages)"
-            if [ "$PROFILE" = "full" ]; then
-              echo "- 配置档位：\`full\` —— 在 standard 基础上追加 FTTR 全光组网与 FXS 语音"
-            else
-              echo "- 配置档位：\`standard\` —— LuCI 简体中文界面 + PON / PE / QoS v2 面板 + 运维工具"
-            fi
-            echo ""
-            echo "### 刷机说明"
-            echo ""
-            echo "| 文件 | 用途 |"
-            echo "| :--- | :--- |"
-            echo "| \`*-squashfs-sysupgrade.itb\` | 常规升级（Web 界面 / \`sysupgrade\`） |"
-            echo "| \`*-initramfs-recovery.itb\` | 恢复镜像（TFTP 刷机 / 救砖） |"
-            echo ""
-            echo "### 产物清单"
-            echo ""
-            echo "| 设备 | 文件 | SHA256 |"
-            echo "| :--- | :--- | :--- |"
-            for d in dist/*/; do
-              device="$(basename "$d")"
-              [ -f "$d/sha256sums.txt" ] || continue
-              while read -r sum name; do
-                echo "| \`$device\` | \`$name\` | \`$sum\` |"
-              done < "$d/sha256sums.txt"
-            done
-            echo ""
-            echo "> 每个设备目录内含 \`diffconfig\`（最终生效配置）、\`source-manifest.json\`（主树 / feed / 10 个子模块的 commit）与 \`manifest.json\`。"
-            echo ">"
-            echo "> 校验方法：进入设备目录执行 \`sha256sum -c sha256sums.txt\`。"
-          } > notes.md
-          cat notes.md
+          python3 scripts/prepare-release.py dist upload "$TAG" "$PROFILE"
+          cat upload/notes.md
 
       - name: 创建或更新 Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mapfile -t files < <(find dist -type f | sort)
+          # notes.md 是说明文档，不是资产；其余全部上传
+          mapfile -t files < <(find upload -type f ! -name 'notes.md' | sort)
           [ "${#files[@]}" -gt 0 ] || { echo "::error::没有可发布的产物"; exit 1; }
 
           # 布尔输入在 env 里是字符串，不能直接用 ${VAR:+...}，否则 "false" 也会被当成真
@@ -129,7 +99,7 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
             # shellcheck disable=SC2086
-            gh release edit "$TAG" --notes-file notes.md $pre_flag --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --notes-file upload/notes.md $pre_flag --repo "$GITHUB_REPOSITORY"
             echo "已更新 Release：$TAG"
           else
             # shellcheck disable=SC2086
@@ -137,7 +107,7 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "$TAG" \
-              --notes-file notes.md \
+              --notes-file upload/notes.md \
               $pre_flag
             echo "已创建 Release：$TAG"
           fi
