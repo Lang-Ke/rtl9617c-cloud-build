@@ -55,6 +55,53 @@ jobs:
           sys.exit(0 if ok else 1)
           PY
 
+      # 可复用工作流的结构约束：被调用的核心不能带 matrix，
+      # 调用它的作业不能带 runs-on —— 违反任一条 GitHub 会直接拒绝运行。
+      - name: 可复用工作流结构
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          import sys
+          import yaml
+
+          errors = []
+          core = yaml.safe_load(pathlib.Path(".github/workflows/build-core.yml").read_text(encoding="utf-8"))
+          entry = yaml.safe_load(pathlib.Path(".github/workflows/build.yml").read_text(encoding="utf-8"))
+
+          core_on = core.get(True) or core.get("on")
+          if "workflow_call" not in core_on:
+              errors.append("build-core.yml 必须由 workflow_call 触发")
+          if "strategy" in core["jobs"]["build"]:
+              errors.append("build-core.yml 不能使用 matrix（设备由调用方传入）")
+
+          job = entry["jobs"]["build"]
+          if not str(job.get("uses", "")).endswith("build-core.yml"):
+              errors.append("build.yml 的 build 作业必须调用 build-core.yml")
+          if "runs-on" in job:
+              errors.append("调用可复用工作流的作业不能声明 runs-on")
+          if "strategy" not in job:
+              errors.append("build.yml 的 build 作业必须用 matrix 展开设备")
+
+          for e in errors:
+              print(f"FAIL {e}", file=sys.stderr)
+          if not errors:
+              print("OK  可复用工作流结构正确")
+          sys.exit(1 if errors else 0)
+          PY
+
+      - name: Rust 预编译脚本自检
+        run: |
+          set -euo pipefail
+          # 无源码树时 prepare-rust.sh 必须优雅跳过，而不是报错中断
+          tmp="$(mktemp -d)"
+          WORKDIR="$tmp/no-such-tree" ARTIFACT_DIR="$tmp/artifacts" \
+            bash scripts/prepare-rust.sh
+          grep -q "跳过" "$tmp/artifacts/rust-toolchain.txt" \
+            || { echo "FAIL: 无 rust feed 时应跳过并写报告"; exit 1; }
+          echo "OK  无 rust feed 时优雅跳过"
+          rm -rf "$tmp"
+
       - name: 设备片段与主树一致
         run: bash scripts/check-devices.sh
 

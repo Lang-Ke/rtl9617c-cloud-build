@@ -56,6 +56,9 @@ cd "$WORKDIR"
 BUILD_LOG="$ARTIFACT_DIR/build.log"
 : > "$BUILD_LOG"
 
+log "准备 Rust 工具链（full 档位需要；失败时自动回落源码构建）"
+bash "$HERE/prepare-rust.sh" || warn "prepare-rust.sh 异常退出，回落源码构建 rust/host"
+
 log "下载源码包（make download）"
 if ! make download -j"$JOBS" 2>&1 | tee -a "$BUILD_LOG"; then
 	warn "make download 失败，尝试继续完整编译（部分包会在编译期重新下载）"
@@ -68,6 +71,24 @@ set +e
 make -j"$JOBS" $MAKE_FLAGS 2>&1 | tee -a "$BUILD_LOG"
 MAKE_RC=${PIPESTATUS[0]}
 set -e
+
+# 并行编译失败时自动改用串行 + 详细日志重试。偶发失败（并行竞态、内存不足、
+# 日志被冲掉导致无法定位）大多能靠这一步拿到可诊断的报错；代价是重跑更慢。
+if [ "$MAKE_RC" -ne 0 ]; then
+	warn "并行编译失败（退出码 $MAKE_RC），改用 make -j1 V=s 串行重试以获取可诊断日志"
+	SERIAL_LOG="$ARTIFACT_DIR/build-serial.log"
+	set +e
+	# shellcheck disable=SC2086
+	make -j1 V=s $MAKE_FLAGS 2>&1 | tee -a "$SERIAL_LOG" | tee -a "$BUILD_LOG"
+	MAKE_RC=${PIPESTATUS[0]}
+	set -e
+	if [ "$MAKE_RC" -eq 0 ]; then
+		log "串行重试编译成功（日志见 $SERIAL_LOG）"
+	else
+		warn "串行重试同样失败（退出码 $MAKE_RC）"
+	fi
+fi
+
 END_TS=$(date +%s)
 
 if [ "$MAKE_RC" -ne 0 ]; then

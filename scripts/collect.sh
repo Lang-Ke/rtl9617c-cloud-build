@@ -52,10 +52,10 @@ if [ "$COLLECT_PACKAGES" = "1" ] && [ -d "$BIN_DIR/packages" ]; then
 fi
 
 # 复现信息
-for f in "diffconfig-$DEVICE.config" "source-manifest.json" "defconfig-$DEVICE.log"; do
+for f in "diffconfig-$DEVICE.config" "source-manifest.json" "defconfig-$DEVICE.log" \
+	"build.log" "build-serial.log" "rust-toolchain.txt"; do
 	[ -f "$ARTIFACT_DIR/$f" ] && cp -f "$ARTIFACT_DIR/$f" "$OUT_DIR/" || true
 done
-[ -f "$ARTIFACT_DIR/build.log" ] && cp -f "$ARTIFACT_DIR/build.log" "$OUT_DIR/build.log" || true
 
 log "  生成 sha256 校验和"
 (cd "$OUT_DIR" && find . -maxdepth 1 -type f ! -name 'sha256sums.txt' ! -name 'manifest.json' \

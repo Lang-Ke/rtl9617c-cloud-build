@@ -26,7 +26,7 @@ GitHub Actions 只是把它拆成可见的步骤并加上缓存。
 | 参数 | 默认 | 说明 |
 | :--- | :--- | :--- |
 | `device` | `all` | 设备 id，见 `config/devices/`；可填 `all` |
-| `profile` | `standard` | `standard` 日常出包：LuCI 简体中文界面 + PON / PE / QoS v2 面板 + 运维工具；`full` 在其基础上追加 FTTR 全光组网与 FXS 语音（需构建 `rust/host`，耗时显著增加） |
+| `profile` | `standard` | `standard` 日常出包：LuCI 简体中文界面 + PON / PE / QoS v2 面板 + 运维工具；`full` 在其基础上追加 FTTR 全光组网与 FXS 语音 |
 | `src_branch` | `master` | 主树分支 |
 | `src_commit` | 空 | 固定主树 commit（40 位 sha） |
 | `feed_ref` | 空 | 覆盖 rtl9617c feed 的分支或 sha；留空则沿用主树 `feeds.conf.default` |
@@ -92,12 +92,16 @@ scripts/
   make-config.sh             组装 .config + defconfig + 归档 diffconfig
   verify-config.sh           校验目标符号、核心包、互斥关系与片段生效情况
   collect.sh                 收集产物、生成校验和与 manifest
+  prepare-rust.sh            用 runner 的 rustup 工具链替代源码构建 rust/host
+  rust-prebuilt.mk           注入到 rust feed 的 make 片段（跳过 bootstrap）
+  prepare-release.py         多设备产物扁平化 + 汇总校验和 + 发布说明
   lint-config.py             配置片段语法与结构校验
   check-devices.sh           设备片段与主树 image/Makefile 一致性校验
   check-packages.sh          配置引用的 feed 包名有效性校验
 .github/workflows/
-  build.yml                  云编译（矩阵 + 缓存 + 摘要）
-  release.yml                标签发布
+  build.yml                  云编译入口（参数解析 + 设备矩阵）
+  build-core.yml             单设备可复用构建核心（依赖/源码/配置/编译/收集）
+  release.yml                发布到 GitHub Releases（标签或手动触发）
   lint.yml                   PR 门禁（秒级）
 docker/Dockerfile            可复现构建镜像
 drop-in/                     可直接拷进主树 / feed 仓库的门禁与自动化物料

@@ -1,5 +1,13 @@
 name: Firmware Cloud Build
 
+# 云编译入口：解析参数 → 生成设备矩阵 → 逐设备调用可复用核心 build-core.yml。
+#
+# 实际构建逻辑（依赖 / 源码 / 配置 / 编译 / 收集）全部在 build-core.yml，
+# 本文件只负责「把各种触发方式归一化成一份构建参数」。
+#
+# 新增设备：只需在 config/devices/ 下放一个 <device>.config，
+# 设备列表会自动从该目录推导（选 all 时），无需改本文件。
+
 on:
   workflow_dispatch:
     inputs:
@@ -20,7 +28,7 @@ on:
       profile:
         description: >-
           配置档位（standard = 日常出包：LuCI 简体中文界面 + PON/PE/QoS 面板 + 运维工具；
-          full = 在 standard 基础上追加 FTTR 全光组网与 FXS 语音，需构建 rust/host，耗时显著增加）
+          full = 在 standard 基础上追加 FTTR 全光组网与 FXS 语音，耗时显著增加）
         type: choice
         default: standard
         options:
@@ -175,7 +183,7 @@ jobs:
             echo ""
             case "$REQ_PROFILE" in
               standard) echo "- 档位：\`standard\` —— 日常出包：LuCI 简体中文界面 + PON / PE / QoS v2 面板 + 运维工具（不含 FTTR）" ;;
-              full)     echo "- 档位：\`full\` —— 在 standard 基础上追加 FTTR 全光组网与 FXS 语音，需构建 rust/host，耗时显著增加" ;;
+              full)     echo "- 档位：\`full\` —— 在 standard 基础上追加 FTTR 全光组网与 FXS 语音" ;;
               *)        echo "- 档位：\`$REQ_PROFILE\`" ;;
             esac
             echo "- 主树：\`$SRC_BRANCH\`${SRC_COMMIT:+ @ \`$SRC_COMMIT\`}"
@@ -185,112 +193,23 @@ jobs:
             printf '%s\n' "${devs[@]}" | sed 's/^/  - /'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # 逐设备调用可复用核心。matrix 由 prepare 解析得出，
+  # 因此新增设备只需要加 config/devices/<id>.config，不用改这里。
   build:
-    name: ${{ matrix.device }}
+    name: 构建 ${{ matrix.device }}
     needs: prepare
-    runs-on: ubuntu-24.04
-    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
         device: ${{ fromJSON(needs.prepare.outputs.devices) }}
-    env:
-      DEVICE: ${{ matrix.device }}
-      PROFILE: ${{ needs.prepare.outputs.profile }}
-      SRC_BRANCH: ${{ needs.prepare.outputs.src_branch }}
-      SRC_COMMIT: ${{ needs.prepare.outputs.src_commit }}
-      FEED_REF: ${{ needs.prepare.outputs.feed_ref }}
-      APPLY_LUCI_PATCHES: ${{ needs.prepare.outputs.apply_luci_patches }}
-      COLLECT_PACKAGES: ${{ needs.prepare.outputs.collect_packages }}
-      CCACHE_MAXSIZE: 4G
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: 释放 runner 磁盘空间
-        run: |
-          set -euo pipefail
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost || true
-          sudo apt-get clean || true
-          df -h /
-
-      - name: 安装宿主依赖
-        run: bash scripts/host-deps.sh
-
-      - name: 准备源码树与 feeds
-        run: bash scripts/prepare-source.sh
-
-      - id: stamp
-        name: 生成缓存时间戳
-        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
-
-      - name: 恢复源码包缓存 (dl)
-        uses: actions/cache@v4
-        with:
-          path: openwrt/dl
-          key: dl-${{ runner.os }}-${{ needs.prepare.outputs.profile }}-${{ hashFiles('config/**/*.config') }}
-          restore-keys: |
-            dl-${{ runner.os }}-${{ needs.prepare.outputs.profile }}-
-            dl-${{ runner.os }}-
-
-      - name: 恢复编译缓存 (ccache)
-        uses: actions/cache@v4
-        with:
-          path: openwrt/.ccache
-          key: ccache-${{ runner.os }}-${{ matrix.device }}-${{ steps.stamp.outputs.week }}
-          restore-keys: |
-            ccache-${{ runner.os }}-${{ matrix.device }}-
-            ccache-${{ runner.os }}-
-
-      - name: 生成并校验配置
-        run: |
-          set -euo pipefail
-          bash scripts/make-config.sh
-          bash scripts/verify-config.sh
-
-      - name: 编译固件
-        run: |
-          set -euo pipefail
-          cd openwrt
-          mkdir -p ../artifacts
-          make download -j"$(nproc)" 2>&1 | tee -a ../artifacts/build.log || \
-            echo "::warning::make download 失败，将在编译期重试下载"
-          make -j"$(nproc)" 2>&1 | tee -a ../artifacts/build.log
-
-      - name: 收集产物
-        run: bash scripts/collect.sh
-
-      - name: 构建摘要
-        if: always()
-        run: |
-          set -euo pipefail
-          out="artifacts/firmware/${DEVICE}"
-          {
-            echo "### ${DEVICE}（${PROFILE}）"
-            echo ""
-            if [ -f "$out/sha256sums.txt" ]; then
-              echo "| 文件 | SHA256 |"
-              echo "| :--- | :--- |"
-              while read -r sum name; do
-                echo "| \`$name\` | \`${sum:0:16}…\` |"
-              done < "$out/sha256sums.txt"
-            else
-              echo "未生成固件产物，请查看构建日志。"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: 上传固件产物
-        uses: actions/upload-artifact@v4
-        with:
-          name: firmware-${{ matrix.device }}
-          path: artifacts/firmware/${{ matrix.device }}/**
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: 上传失败日志
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: logs-${{ matrix.device }}
-          path: artifacts/**/*.log
-          if-no-files-found: warn
-          retention-days: 7
+    uses: ./.github/workflows/build-core.yml
+    with:
+      device: ${{ matrix.device }}
+      profile: ${{ needs.prepare.outputs.profile }}
+      src_branch: ${{ needs.prepare.outputs.src_branch }}
+      src_commit: ${{ needs.prepare.outputs.src_commit }}
+      feed_ref: ${{ needs.prepare.outputs.feed_ref }}
+      apply_luci_patches: ${{ needs.prepare.outputs.apply_luci_patches == '1' }}
+      collect_packages: ${{ needs.prepare.outputs.collect_packages == '1' }}
+    permissions:
+      contents: read

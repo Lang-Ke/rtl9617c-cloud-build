@@ -41,6 +41,28 @@ fi
 
 cd "$WORKDIR"
 
+# GitHub Actions runner 在境外，源码包从国内镜像（.cn / tencent / aliyun）拉取
+# 经常超时。用 jq 结构化删除这些条目，而不是 sed 删行 —— 后者会留下 JSON 尾逗号
+# 导致整个文件解析失败。文件不存在时跳过（不同源码树结构差异）。
+MIRRORS_FILE="./scripts/projectsmirrors.json"
+if [ -f "$MIRRORS_FILE" ]; then
+	if command -v jq >/dev/null 2>&1; then
+		BEFORE="$(jq '[.[][] | select(test(".cn/|tencent|aliyun"))] | length' "$MIRRORS_FILE" 2>/dev/null || echo 0)"
+		log "移除国内下载镜像（.cn / tencent / aliyun），当前 $BEFORE 条"
+		if jq -e 'del(.[][] | select(test(".cn/|tencent|aliyun")))' \
+			"$MIRRORS_FILE" > "$MIRRORS_FILE.tmp" 2>/dev/null; then
+			mv -- "$MIRRORS_FILE.tmp" "$MIRRORS_FILE"
+			AFTER="$(jq '[.[][] | select(test(".cn/|tencent|aliyun"))] | length' "$MIRRORS_FILE" 2>/dev/null || echo 0)"
+			log "  剩余国内镜像条目：$AFTER"
+		else
+			rm -f "$MIRRORS_FILE.tmp"
+			warn "projectsmirrors.json 解析失败，保留原样（不影响构建）"
+		fi
+	else
+		warn "缺少 jq，跳过国内镜像清理（不影响构建）"
+	fi
+fi
+
 if [ -n "$SRC_COMMIT" ]; then
 	if ! [[ "$SRC_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
 		die "SRC_COMMIT 必须是 40 位 sha：$SRC_COMMIT"
